@@ -61,6 +61,90 @@ class MissingTopology(Exception):
     pass
 
 
+def _adjust_oxygen_pos(traj: mdtraj.Trajectory) -> mdtraj.Trajectory:
+    """
+    Taken from BioEmu. Impute oxygen position on backbone which is seemingly always missing in the final MSFold replica resiudes. Also saves the first frame in the created trajectory as 'topology.pdb' in the same directory as the .xtc file.
+    Args:
+        traj: traj.topology.atoms iterates as ['N', 'CA', 'C', 'O', ...]
+    Returns:
+        coords: trajectory with imputed 'O' atom in the final residue of each frame.
+    """
+    last_residue = list(traj.topology.residues)[-1]
+    atom_names = {a.name for a in last_residue.atoms}
+    if "O" in atom_names:
+        return traj
+    if not atom_names.issuperset(["N", "CA", "C"]):
+        raise ValueError(
+            f"Last residue {last_residue} is missing backbone atoms needed to impute O. Found {atom_names}"
+        )
+
+    n_idx = traj.topology.select(f"resid {last_residue.index} and name N")[0]
+    ca_idx = traj.topology.select(f"resid {last_residue.index} and name CA")[0]
+    c_idx = traj.topology.select(f"resid {last_residue.index} and name C")[0]
+
+    n, ca, c = traj.xyz[:, n_idx, :], traj.xyz[:, ca_idx, :], traj.xyz[:, c_idx, :]
+
+    calpha_to_carbonyl_term = (c - ca) / (np.linalg.norm(c - ca, axis=-1, keepdims=True) + 1e-7)
+    calpha_to_nitrogen_term = (n - ca) / (np.linalg.norm(n - ca, axis=-1, keepdims=True) + 1e-7)
+    carbonyl_to_oxygen_term = calpha_to_carbonyl_term + calpha_to_nitrogen_term
+    carbonyl_to_oxygen_term /= np.linalg.norm(carbonyl_to_oxygen_term, axis=-1, keepdims=True) + 1e-7
+    o_pos = c + carbonyl_to_oxygen_term * 0.123  # 1.23 Angstrom in nm in mdtraj
+
+    new_topology = traj.topology.copy() 
+    new_last_residue = list(new_topology.residues)[-1] # !needs to attach to the copy's last residue
+    new_topology.add_atom("O", mdtraj.element.oxygen, new_last_residue)
+
+    new_xyz = np.concatenate([traj.xyz, o_pos[:, None, :]], axis=1)
+    return mdtraj.Trajectory(xyz=new_xyz, topology=new_topology)
+
+
+def find_pdb_to_traj(samples_dir: StrPath) -> list[StrPath]:
+    """
+    Find a directory of directories containing .pdb files and concatenate into a single trajectory saved as an .xtc file. Finding files follows how MSFold nativley saves samples for a single sequence:
+   
+     samples_dir
+    ├── sequence_1
+        ├── temp_0
+           ├── sample1.pdb
+           ├── sample2.pdb
+           └── ...
+    ├── sequence_2
+        ├── temp_0
+            ├── sample1.pdb
+            ├── sample2.pdb
+            └── ...
+
+    Args:
+        samples_dir: master directory containing .pdb files.
+    Returns:
+        trajs: list of paths to .xtc files created from the .pdb files in each subdirectory.
+    """
+    trajs = []
+    cases = [x for x in Path(samples_dir).iterdir() if x.is_dir()]
+    for t in cases:
+        frames =[]
+        pdb_files = [i for i in Path(t).glob("**/*.pdb")]
+
+        xtc_path = Path(t) / "trajectory.xtc"
+        if xtc_path.is_file():
+            print(f"Trajectory for {t} already exists. not changing.")
+            trajs.append(xtc_path)
+            continue
+        
+        for f in tqdm(pdb_files, desc=f"Checking O positions for {t}"):
+            traj = _adjust_oxygen_pos(mdtraj.load(f))
+            frames.append(traj)
+        #frames = [_adjust_oxygen_pos(mdtraj.load(f)) for f in tqdm(pdb_files, desc=f"Adjusting O positions for {t}")]
+        traj = mdtraj.join(frames, check_topology=True)
+
+        print(f"Saving trajectory for {t} with {traj.n_frames} frames to {xtc_path}")
+        traj[0].save_pdb(t / "topology.pdb")  # save the (now O-complete) topology too
+        traj.save_xtc(xtc_path)
+        trajs.append(xtc_path)
+
+    return trajs
+
+    
 def find_samples_in_dir(samples_dir: StrPath) -> list[SequenceSample]:
     """
     Find pairs of .xtc and .pdb files in a directory.
@@ -73,6 +157,11 @@ def find_samples_in_dir(samples_dir: StrPath) -> list[SequenceSample]:
     """
     sequence_samples = []
     xtc_files = [x for x in Path(samples_dir).glob("**/*.xtc")]
+
+    if xtc_files == []:
+        print(f"No .xtc files found in {samples_dir}. Attempting to find .pdb files instead.")
+        xtc_files =  find_pdb_to_traj(samples_dir)
+
     for f in xtc_files:
         if f.with_suffix(".pdb").exists():
             # First look for a PDB file with the same name.
