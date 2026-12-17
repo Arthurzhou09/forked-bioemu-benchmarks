@@ -61,9 +61,9 @@ class MissingTopology(Exception):
     pass
 
 
-def _adjust_oxygen_pos(traj: mdtraj.Trajectory) -> mdtraj.Trajectory:
+def adjust_oxygen_pos(traj: mdtraj.Trajectory) -> mdtraj.Trajectory:
     """
-    Taken from BioEmu. Impute oxygen position on backbone which is seemingly always missing in the final MSFold replica resiudes. Also saves the first frame in the created trajectory as 'topology.pdb' in the same directory as the .xtc file.
+    Taken from BioEmu. Impute oxygen position on backbone which is seemingly always missing in the final MSFold replica resiudes. 
     Args:
         traj: traj.topology.atoms iterates as ['N', 'CA', 'C', 'O', ...]
     Returns:
@@ -123,16 +123,15 @@ def find_pdb_to_traj(samples_dir: StrPath) -> list[StrPath]:
     cases = [x for x in Path(samples_dir).iterdir() if x.is_dir()]
     for t in cases:
         frames =[]
-        pdb_files = [i for i in Path(t).glob("**/*.pdb")]
+        pdb_files = [i for i in Path(t).glob("**/*.pdb") if i.name != "topology.pdb"]
+        xtc_path = sorted(Path(t).glob("**/*.xtc"))
 
-        xtc_path = Path(t) / "trajectory.xtc"
-        if xtc_path.is_file():
-            print(f"Trajectory for {t} already exists. not changing.")
-            trajs.append(xtc_path)
+        if any(xtc_path):
+            trajs.extend(xtc_path)
             continue
         
         for f in tqdm(pdb_files, desc=f"Checking O positions for {t}"):
-            traj = _adjust_oxygen_pos(mdtraj.load(f))
+            traj = adjust_oxygen_pos(mdtraj.load(f))
             frames.append(traj)
         #frames = [_adjust_oxygen_pos(mdtraj.load(f)) for f in tqdm(pdb_files, desc=f"Adjusting O positions for {t}")]
         traj = mdtraj.join(frames, check_topology=True)
@@ -157,24 +156,25 @@ def find_samples_in_dir(samples_dir: StrPath) -> list[SequenceSample]:
     """
     sequence_samples = []
     xtc_files = [x for x in Path(samples_dir).glob("**/*.xtc")]
-
-    if xtc_files == []:
-        print(f"No .xtc files found in {samples_dir}. Attempting to find .pdb files instead.")
-        xtc_files =  find_pdb_to_traj(samples_dir)
+    xtc_files = list(set(xtc_files) | set(find_pdb_to_traj(samples_dir)))
 
     for f in xtc_files:
         if f.with_suffix(".pdb").exists():
             # First look for a PDB file with the same name.
-            sequence_samples.append(
-                SequenceSample(topology_file=f.with_suffix(".pdb"), trajectory_file=f)
-            )
+            topology_file = f.with_suffix(".pdb")
+            trajectory_file = f
         elif (f.parent / "topology.pdb").exists():
             # Failing that, look for 'topology.pdb' in the same directory.
-            sequence_samples.append(
-                SequenceSample(topology_file=f.parent / "topology.pdb", trajectory_file=f)
-            )
+            topology_file = f.parent / "topology.pdb"
+            trajectory_file = f
         else:
             raise MissingTopology(f"Could not find .pdb file to use as topology for {f}.")
+        adjusted_traj = adjust_oxygen_pos(mdtraj.load_xtc(trajectory_file, top=topology_file))
+        adjusted_traj.save_xtc(trajectory_file)
+        adjusted_traj[0].save_pdb(topology_file) 
+        sequence_samples.append(
+                        SequenceSample(topology_file=topology_file, trajectory_file=trajectory_file)
+                    )
     return sequence_samples
 
 

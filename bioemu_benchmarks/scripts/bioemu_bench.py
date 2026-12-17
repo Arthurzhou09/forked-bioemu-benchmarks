@@ -116,6 +116,7 @@ def run_benchmarks(
 
     aggregate_results: dict[str, dict[str, float]] = {}
     sequence_samples = [x for d in sample_dirs for x in find_samples_in_dir(d)]
+    LOGGER.info(f"Found {len(sequence_samples)} samples in {len(sample_dirs)} directories.")
 
     for idx, benchmark in enumerate(benchmarks):
         LOGGER.info(f"Running benchmark {idx+1} of {len(benchmarks)}: {benchmark.value} ...")

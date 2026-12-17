@@ -27,7 +27,6 @@ def evaluate_singleconf_unfolding_test_case(
     """Evaluates a single test case. Args are the same as `evaluate_singleconf_unfolding`."""
 
     ref_pdbs = sorted(glob(os.path.join(references_dir, test_case, "*.pdb")))
-
     assert len(sequence_samples) == len(ref_pdbs) == 1
 
     sequence_sample = sequence_samples[0]
